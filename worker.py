@@ -13,6 +13,14 @@ from PIL import Image
 from vastai import BenchmarkConfig, HandlerConfig, LogActionConfig, Worker, WorkerConfig
 
 from contract import MODEL, REVISION
+from self_destruct import stop_handler
+
+
+def log_marker(line):
+    path = Path(os.environ.get("SAM_LOG_FILE", "/var/log/portal/sam.log"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as log:
+        log.write(line + "\n")
 
 
 def benchmark_payload():
@@ -36,17 +44,15 @@ def build_config():
 
 
 def main():
+    # Vast's stop leaves a stopped instance behind (self_destruct.retire_on_stop): this owner process deletes it, then exits.
+    # Installed first, so a stop while the log is set up or the model child starts is answered too (review 2026-12-04).
+    signal.signal(signal.SIGTERM, stop_handler(log_marker))
     # start_server.sh has already cloned the repo, installed deps and set up TLS.
     # Own the separate model process so template provisioning cannot race the clone.
     log = Path(os.environ.get("SAM_LOG_FILE", "/var/log/portal/sam.log"))
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("", encoding="utf-8")
     child = subprocess.Popen([sys.executable, str(Path(__file__).with_name("server.py"))])
-
-    def stop(signum, frame):
-        raise SystemExit(0)
-
-    signal.signal(signal.SIGTERM, stop)
     try:
         proxy = Worker(build_config())
         # vastai 1.8.3 sets DEBUG in Worker.__init__ and logs full image payloads.
